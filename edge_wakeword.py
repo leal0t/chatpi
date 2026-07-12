@@ -8,6 +8,8 @@ try:
 except ModuleNotFoundError:
     from ai_edge_litert import interpreter as tflite
 
+from hlog import log
+
 
 # ============================================================
 # MFE (Mel Filterbank Energy) preprocessing
@@ -131,6 +133,13 @@ class EdgeWakeWordDetector:
         self._manual_wake      = False   # set True by manual_wake() to bypass detection
         self._stop_requested   = False   # set True by request_stop() to exit loop
 
+        # Rolling ambient noise estimate, updated on every hop while idle.
+        # Snapshotted by main.py when the wake word fires so the conversation's
+        # silence-detection threshold reflects the room's actual noise level
+        # instead of a rushed calibration taken right after Hali speaks.
+        self.ambient_rms  = None
+        self._ambient_alpha = 0.05
+
         # Load model
         self.interpreter = tflite.Interpreter(model_path=model_path)
         self.interpreter.allocate_tensors()
@@ -214,7 +223,7 @@ class EdgeWakeWordDetector:
         Block until the wake word is heard, manual_wake() is called, or
         request_stop() is called.  Returns True on wake, False on stop.
         """
-        print("🎧 Listening for wake word...")
+        log.info("Listening for wake word...")
         if self.lcd:
             self.lcd.show_status("LISTENING")
 
@@ -225,7 +234,7 @@ class EdgeWakeWordDetector:
                 return False
             if self._manual_wake:
                 self._manual_wake = False
-                print("⌨️  Manual wake via button")
+                log.info("Manual wake via button")
                 return True
 
             try:
@@ -258,7 +267,7 @@ class EdgeWakeWordDetector:
                             return False
                         if self._manual_wake:
                             self._manual_wake = False
-                            print("⌨️  Manual wake via button")
+                            log.info("Manual wake via button")
                             return True
 
                         chunk, _ = stream.read(self.hop_samples)
@@ -270,6 +279,18 @@ class EdgeWakeWordDetector:
 
                         # Energy gate — skip silence
                         rms = np.sqrt(np.mean(self._buffer ** 2))
+
+                        # Update rolling ambient noise estimate on every hop,
+                        # gated or not — this is what gives the conversation
+                        # its silence-detection threshold once Hali wakes.
+                        if self.ambient_rms is None:
+                            self.ambient_rms = float(rms)
+                        else:
+                            self.ambient_rms = (
+                                self._ambient_alpha * float(rms)
+                                + (1 - self._ambient_alpha) * self.ambient_rms
+                            )
+
                         if rms < self.energy_threshold:
                             miss_count = 0
                             consecutive_count = 0
@@ -289,9 +310,8 @@ class EdgeWakeWordDetector:
                         predicted_cls = int(np.argmax(probs))
                         margin        = wake_score - best_other
 
-                        print(f"Probs    : {np.round(probs, 3)}  (hey_hali | noise | unknown)")
-                        print(f"Wake     : {wake_score:.3f}  best_other: {best_other:.3f}  margin: {margin:.3f}  RMS: {rms:.4f}  consec: {consecutive_count}")
-                        print("----")
+                        log.debug(f"Probs    : {np.round(probs, 3)}  (hey_hali | noise | unknown)")
+                        log.debug(f"Wake     : {wake_score:.3f}  best_other: {best_other:.3f}  margin: {margin:.3f}  RMS: {rms:.4f}  consec: {consecutive_count}")
 
                         # GC + rest after every inference
                         gc.collect()
@@ -306,7 +326,7 @@ class EdgeWakeWordDetector:
                         if consecutive_count == 0:
                             if above_threshold and margin >= self.confidence_margin:
                                 consecutive_count = 1
-                                print("🔔 Candidate (1/2)...")
+                                log.info("Candidate (1/2)...")
                                 if self.lcd:
                                     self.lcd.show_status("CANDIDATE", wake_score)
                             else:
@@ -316,7 +336,7 @@ class EdgeWakeWordDetector:
                                     self.lcd.show_status(label, wake_score)
                         else:
                             if above_threshold:
-                                print("✅ Wake word detected!")
+                                log.info(f"Wake word detected! ambient_rms={self.ambient_rms}")
                                 self._last_detect_time = time.time()
                                 consecutive_count = 0
                                 if self.lcd:
@@ -338,7 +358,7 @@ class EdgeWakeWordDetector:
                         # On repeated unknown misses, rest then properly refill buffer
                         miss_count += 1
                         if miss_count >= self.max_misses:
-                            print(f"😴 {self.max_misses} misses — resting {self.rest_seconds:.0f}s...\n")
+                            log.info(f"{self.max_misses} misses — resting {self.rest_seconds:.0f}s...")
                             miss_count = 0
                             if self.lcd:
                                 self.lcd.show_status("SLEEPING")
@@ -356,10 +376,10 @@ class EdgeWakeWordDetector:
                                 self._buffer[:-self.hop_samples] = self._buffer[self.hop_samples:]
                                 self._buffer[-self.hop_samples:] = chunk
                             consecutive_count = 0
-                            print("🎧 Listening for wake word...")
+                            log.info("Listening for wake word...")
                             if self.lcd:
                                 self.lcd.show_status("LISTENING")
 
-            except Exception as e:
-                print(f"⚠️  Audio stream error: {e} — restarting listener in 1s...")
+            except Exception:
+                log.exception("Audio stream error — restarting listener in 1s")
                 time.sleep(1.0)

@@ -8,8 +8,9 @@ WorkingDirectory=/home/pi/chatpi
 Environment=HOME=/home/pi
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+Environment=PULSE_SOURCE=alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback
 ExecStartPre=/bin/sleep 5
-ExecStart=/bin/bash -c '/home/pi/chatpi/venv/bin/python3 /home/pi/chatpi/main.py > /home/pi/chatpi/hali.log 2>&1'
+ExecStart=/home/pi/chatpi/venv/bin/python3 -u /home/pi/chatpi/main.py
 Restart=on-failure
 RestartSec=10
 

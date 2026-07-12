@@ -3,25 +3,41 @@ import numpy as np
 import wave
 import io
 
+from hlog import log
+
+DEFAULT_NOISE_FLOOR      = 0.01   # used when no ambient estimate is available yet (e.g. manual wake)
+SPEECH_MULTIPLIER        = 3.5
+MAX_SPEECH_THRESHOLD     = 0.08   # ceiling — a loud idle room (TV, kids) shouldn't push the
+                                   # threshold above what normal speech can actually reach
+TRAILING_SILENCE_SECONDS = 1.3
+
 
 def record_audio(filename="input.wav",
                  samplerate=16000,
-                 silence_duration=1.2,
-                 max_duration=30.0):
+                 max_duration=15.0,
+                 noise_floor=None):
     """
-    Record until 1 second of silence after speech, or max_duration seconds.
-    Uses parec (PulseAudio native) to capture from the default source.
-    Returns (filename, rms_level).
-    """
-    chunk_duration   = 0.1
-    chunk_samples    = int(chunk_duration * samplerate)
-    chunk_bytes      = chunk_samples * 2  # s16le = 2 bytes per sample
-    silence_needed   = int(silence_duration / chunk_duration)
-    max_chunks       = int(max_duration / chunk_duration)
-    no_speech_chunks = int(8.0 / chunk_duration)
-    calibrate_chunks = 5
+    Record audio from the PulseAudio mic and return (filename, rms_level).
 
-    print("Listening... speak now.")
+    noise_floor: ambient RMS measured while Hali was idle (the wake-word
+                 listener's rolling average, snapshotted when it woke).
+                 Sets the speech/silence threshold for this turn. Falls back
+                 to DEFAULT_NOISE_FLOOR if not available.
+
+    Recording ends early once ~TRAILING_SILENCE_SECONDS of quiet follows
+    detected speech. max_duration is a hard cap regardless — if silence never
+    gets detected (noisy room, bad estimate), recording still stops on time.
+    """
+    chunk_duration = 0.1
+    chunk_samples  = int(chunk_duration * samplerate)
+    chunk_bytes    = chunk_samples * 2  # s16le = 2 bytes per sample
+
+    floor            = noise_floor if noise_floor is not None else DEFAULT_NOISE_FLOOR
+    speech_threshold = min(max(floor * SPEECH_MULTIPLIER, 0.005), MAX_SPEECH_THRESHOLD)
+    silence_needed   = int(TRAILING_SILENCE_SECONDS / chunk_duration)
+    total_chunks     = int(max_duration / chunk_duration)
+
+    log.info(f"Listening (max {max_duration:.1f}s, noise_floor={floor:.4f}, speech_threshold={speech_threshold:.4f})...")
 
     cmd = [
         "parec",
@@ -34,39 +50,25 @@ def record_audio(filename="input.wav",
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
 
     try:
-        # Calibrate noise floor
-        noise_samples = []
-        for _ in range(calibrate_chunks):
-            raw = proc.stdout.read(chunk_bytes)
-            if len(raw) < chunk_bytes:
-                break
-            chunk = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-            noise_samples.append(float(np.sqrt(np.mean(chunk ** 2))))
-        noise_floor = float(np.mean(noise_samples)) if noise_samples else 0.005
-        speech_threshold = max(noise_floor * 2.5, 0.005)
-        print(f"  noise floor: {noise_floor:.5f}  speech threshold: {speech_threshold:.5f}")
-
-        frames        = []
-        silence_count = 0
+        frames         = []
         speech_started = False
+        silence_count  = 0
 
-        for i in range(max_chunks):
+        for _ in range(total_chunks):
             raw = proc.stdout.read(chunk_bytes)
             if len(raw) < chunk_bytes:
                 break
             chunk = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-            rms = float(np.sqrt(np.mean(chunk ** 2)))
             frames.append(chunk)
 
-            if rms > speech_threshold:
+            chunk_rms = float(np.sqrt(np.mean(chunk ** 2)))
+            if chunk_rms > speech_threshold:
                 speech_started = True
                 silence_count  = 0
             elif speech_started:
                 silence_count += 1
                 if silence_count >= silence_needed:
                     break
-            elif not speech_started and i >= no_speech_chunks:
-                break
 
     finally:
         proc.terminate()

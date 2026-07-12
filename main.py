@@ -2,6 +2,7 @@ import gc
 import time
 import re
 
+from hlog import log
 from edge_wakeword import EdgeWakeWordDetector
 from listen import record_audio
 from chat import transcribe, ask_chatgpt
@@ -25,7 +26,12 @@ PLAY_PATTERN = re.compile(
 
 def detect_play_intent(text: str):
 	"""Returns (query, device_hint) if user is asking to play music, else (None, None)."""
-	m = PLAY_PATTERN.search(text.strip())
+	t = text.strip()
+	# Ignore hypothetical / directed-at-Hali questions — not actual play requests
+	t_lower = t.lower()
+	if re.search(r'^\s*if\b', t_lower) or re.search(r'\bwould you\b', t_lower):
+		return None, None
+	m = PLAY_PATTERN.search(t)
 	if not m:
 		return None, None
 	query = m.group(1).strip().rstrip('.,!?')
@@ -106,29 +112,29 @@ def handle_music_commands(response: str) -> str:
 	if play_match:
 		query  = play_match.group(1).strip()
 		device = play_match.group(2).strip() if play_match.group(2) else None
-		print(f"🎵 Spotify play: {query!r} device: {device!r}")
+		log.info(f"Spotify play: {query!r} device: {device!r}")
 		spotify.play_search(query, device_hint=device)
 		response = (response[:play_match.start()] + response[play_match.end():]).strip()
 
 	if re.search(r'\[PAUSE\]', response, re.IGNORECASE):
-		print("🎵 Spotify pause")
+		log.info("Spotify pause")
 		spotify.pause()
 		response = re.sub(r'\[PAUSE\]', '', response, flags=re.IGNORECASE).rstrip()
 
 	if re.search(r'\[RESUME\]', response, re.IGNORECASE):
-		print("🎵 Spotify resume")
+		log.info("Spotify resume")
 		spotify.resume()
 		response = re.sub(r'\[RESUME\]', '', response, flags=re.IGNORECASE).rstrip()
 
 	if re.search(r'\[SKIP\]', response, re.IGNORECASE):
-		print("🎵 Spotify skip")
+		log.info("Spotify skip")
 		spotify.skip()
 		response = re.sub(r'\[SKIP\]', '', response, flags=re.IGNORECASE).rstrip()
 
 	vol_match = re.search(r'\[VOLUME:(\d+)\]', response, re.IGNORECASE)
 	if vol_match:
 		pct = int(vol_match.group(1))
-		print(f"🎵 Spotify volume: {pct}")
+		log.info(f"Spotify volume: {pct}")
 		spotify.set_volume(pct)
 		response = response[:vol_match.start()].rstrip()
 
@@ -145,8 +151,6 @@ def handle_music_commands(response: str) -> str:
 
 def is_goodbye(text: str) -> bool:
 	t = (text or "").strip().lower()
-	if re.search(r"\bgo to sleep\b", t):
-		return True
 	if len(t.split()) > 10:
 		return False
 	return any(re.search(p, t) for p in GOODBYE_PATTERNS)
@@ -165,11 +169,15 @@ def is_greeting(text: str) -> bool:
 	return any(w in t for w in GREETING_WORDS)
 
 
-def conversation_loop(lcd=None, say_full_greeting: bool = True, stop_event=None, conversation_history=None):
+def conversation_loop(lcd=None, say_full_greeting: bool = True, stop_event=None, conversation_history=None, noise_floor=None):
 	if conversation_history is None:
 		conversation_history = []
 
-	print("🗣 Hali is awake. You don't need the wake word now.")
+	# Clear any stale stop signal left over from before this conversation started
+	if stop_event:
+		stop_event.clear()
+
+	log.info("Hali is awake — conversation_loop started")
 	print("Just talk. Say 'goodbye' (or 'go to sleep') to end.\n")
 
 	if lcd:
@@ -183,31 +191,30 @@ def conversation_loop(lcd=None, say_full_greeting: bool = True, stop_event=None,
 	if lcd:
 		lcd.show_face(mouth_open=False)
 
-	time.sleep(0.8)  # let speaker audio die out before mic starts
+	time.sleep(1.5)  # let speaker echo fully die out before mic starts
 	last_activity = time.monotonic()
 
 	while True:
 		if stop_event and stop_event.is_set():
 			stop_event.clear()
-			print("🔴 Stopped mid-conversation.")
+			log.info("Stopped mid-conversation (KEY2).")
 			return conversation_history
 
-		print("🎙 Listening for your question (or I'll nap soon)...")
-		audio_file, rms = record_audio()
+		log.info("Listening for your question (or I'll nap soon)...")
+		audio_file, rms = record_audio(noise_floor=noise_floor)
 
 		now = time.monotonic()
 
 		if rms < SILENCE_RMS_THRESHOLD:
-			print(f"(Silence / very quiet chunk: rms={rms:.4f})")
+			log.info(f"Silence / very quiet chunk: rms={rms:.4f}")
 			if now - last_activity > SILENCE_TIMEOUT_SECONDS:
-				print("😴 No speech detected for a bit — going back to sleep.\n")
+				log.info("No speech detected for a bit — going back to sleep.")
 				return conversation_history
 			else:
-				print("🤔 Didn't hear much that time, but I'm still awake.\n")
 				continue
 
 		text = transcribe(audio_file)
-		print(f"You said: {text!r}")
+		log.info(f"You said: {text!r}  (rms={rms:.4f})")
 
 		conversation_history.append({"role": "user", "content": text})
 		conversation_history = conversation_history[-MAX_CONVERSATION_TURNS:]
@@ -215,22 +222,22 @@ def conversation_loop(lcd=None, say_full_greeting: bool = True, stop_event=None,
 		clean_text = text.strip().lower()
 
 		if any(p in clean_text for p in IGNORE_PHRASES):
-			print(f"📺 Ignoring background phrase: {clean_text!r}")
+			log.info(f"Ignoring background phrase: {clean_text!r}")
 			if now - last_activity > SILENCE_TIMEOUT_SECONDS:
-				print("😴 Background noise only — going back to sleep.\n")
+				log.info("Background noise only — going back to sleep.")
 				return conversation_history
 			continue
 
 		if not clean_text or len(clean_text) < 3:
-			print("🤔 That sounded like noise, not real speech.")
+			log.info("That sounded like noise, not real speech.")
 			if now - last_activity > SILENCE_TIMEOUT_SECONDS:
-				print("😴 No real speech for a bit — going back to sleep.\n")
+				log.info("No real speech for a bit — going back to sleep.")
 				return conversation_history
 			else:
 				continue
 
 		if is_goodbye(text):
-			print("👋 Goodbye phrase detected — sleeping.\n")
+			log.info(f"Goodbye phrase detected in {text!r} — sleeping.")
 			speak_audio(SLEEP_ACK, lcd=lcd)
 			return conversation_history
 
@@ -238,19 +245,19 @@ def conversation_loop(lcd=None, say_full_greeting: bool = True, stop_event=None,
 		play_query, play_device = detect_play_intent(text)
 		music_started = False
 		if play_query:
-			print(f"🎵 Play intent: {play_query!r} device: {play_device!r}")
+			log.info(f"Play intent: {play_query!r} device: {play_device!r}")
 			try:
 				spotify.play_search(play_query, device_hint=play_device)
 				music_started = True
-			except Exception as e:
-				print(f"[spotify] {e}")
+			except Exception:
+				log.exception("Spotify play_search failed")
 
 		response = ask_chatgpt(conversation_history)
 		try:
 			response = handle_music_commands(response)
-		except Exception as e:
-			print(f"[spotify] Command error: {e}")
-		print(f"Hali: {response}\n")
+		except Exception:
+			log.exception("Spotify command handling failed")
+		log.info(f"Hali: {response}")
 
 		conversation_history.append({"role": "assistant", "content": response})
 		conversation_history = conversation_history[-MAX_CONVERSATION_TURNS:]
@@ -263,14 +270,15 @@ def conversation_loop(lcd=None, say_full_greeting: bool = True, stop_event=None,
 		last_activity = time.monotonic()
 
 		if music_started:
-			print("🎵 Music playing — going back to sleep.\n")
+			log.info("Music playing — going back to sleep.")
 			return conversation_history
 
 
 def main():
 	import threading
-	start_event = threading.Event()  # set by KEY1
-	stop_event  = threading.Event()  # set by KEY2
+	start_event       = threading.Event()  # set by KEY1
+	stop_event        = threading.Event()  # set by KEY2
+	in_conversation   = threading.Event()  # set while conversation_loop is active
 
 	# Try to initialise the LCD.  If hardware isn't present we run headless.
 	lcd  = None
@@ -279,37 +287,38 @@ def main():
 		from lcd import LCDDisplay
 
 		def on_start():
-			print("🟢 KEY1: start")
+			log.info("KEY1: start")
 			start_event.set()
 
 		def on_stop():
-			print("🔴 KEY2: stop")
+			log.info("KEY2: stop")
 			stop_event.set()
 			if wake is not None:
 				wake.request_stop()
 
 		def on_wake():
-			print("⌨️  KEY3: manual wake")
+			log.info("KEY3: manual wake")
 			if wake is not None:
 				wake.manual_wake()
 
 		def on_shutdown():
 			import subprocess
-			print("⬇️  Joystick DOWN: stopping Hali...")
+			log.info("Joystick DOWN: stopping Hali...")
 			if lcd is not None:
 				lcd.show_status("SLEEPING", detail="Stopped")
 			subprocess.run(["systemctl", "--user", "stop", "hali.service"])
 
 		def on_restart():
 			import subprocess
-			print("⬆️  Joystick UP: restarting Hali...")
+			log.info("Joystick UP: restarting Hali...")
 			subprocess.run(["systemctl", "--user", "restart", "hali.service"])
 
 		lcd = LCDDisplay(on_start=on_start, on_stop=on_stop, on_wake=on_wake,
-		                 on_shutdown=on_shutdown, on_restart=on_restart)
-		print("🖥  LCD initialised")
-	except Exception as e:
-		print(f"⚠️  LCD not available ({e}) — running headless")
+		                 on_shutdown=on_shutdown, on_restart=on_restart,
+		                 in_conversation=in_conversation)
+		log.info("LCD initialised")
+	except Exception:
+		log.exception("LCD not available — running headless")
 
 	wake = EdgeWakeWordDetector(
 		model_path="/home/pi/chatpi/edge_wakeword/hey_hali.tflite",
@@ -327,19 +336,19 @@ def main():
 		lcd=lcd,
 	)
 
-	print("Hali is ready on the Pi 4!")
+	log.info("Hali is ready on the Pi 4!")
 	print("KEY1=start  KEY2=stop  KEY3=manual wake  Ctrl+C=quit\n")
 
 	# ── Wait for KEY1 before doing anything ───────────────────────────────
 	if lcd:
 		lcd.show_status("SLEEPING", detail="Press KEY1 to start")
-	print("Press KEY1 to start Hali...")
+	log.info("Press KEY1 to start Hali...")
 	start_event.wait()
 	start_event.clear()
-	print("Starting...\n")
+	log.info("Starting...")
 
 	conversation_history = load_history()
-	print(f"💭 Loaded {len(conversation_history)} messages from memory.")
+	log.info(f"Loaded {len(conversation_history)} messages from memory.")
 
 	try:
 		while True:
@@ -347,21 +356,26 @@ def main():
 
 			if not detected:
 				# KEY2 stop — go dark and wait for KEY1 or KEY3
-				print("⏹  Stopped. Press KEY1 or KEY3 to restart.")
+				log.info("Stopped. Press KEY1 or KEY3 to restart.")
 				if lcd:
 					lcd.show_status("SLEEPING", detail="KEY1=restart  KEY3=wake")
 				while not start_event.is_set() and not wake._manual_wake:
 					time.sleep(0.1)
 				start_event.clear()
-				print("Restarting...\n")
+				log.info("Restarting...")
 				continue
 
+			in_conversation.set()
+			noise_floor = wake.ambient_rms
+			log.info(f"Wake word detected — entering conversation_loop (noise_floor={noise_floor})")
 			try:
-				result = conversation_loop(lcd=lcd, say_full_greeting=True, stop_event=stop_event, conversation_history=conversation_history)
+				result = conversation_loop(lcd=lcd, say_full_greeting=True, stop_event=stop_event, conversation_history=conversation_history, noise_floor=noise_floor)
 				if result is not None:
 					conversation_history = result
-			except Exception as e:
-				print(f"⚠️  Conversation error: {e}")
+			except Exception:
+				log.exception("Conversation error — Hali went silent after waking")
+			finally:
+				in_conversation.clear()
 
 			if lcd:
 				lcd.show_status("LISTENING")

@@ -1,6 +1,7 @@
 venv/
 __pycache__/
 *.pyc
+.claude/
 .env
 google-credentials.json
 *credentials*.json

@@ -52,12 +52,13 @@ class LCDDisplay:
     daemon threads so they can block without stalling the display.
     """
 
-    def __init__(self, on_start=None, on_stop=None, on_wake=None, on_shutdown=None, on_restart=None):
-        self.on_start    = on_start
-        self.on_stop     = on_stop
-        self.on_wake     = on_wake
-        self.on_shutdown = on_shutdown
-        self.on_restart  = on_restart
+    def __init__(self, on_start=None, on_stop=None, on_wake=None, on_shutdown=None, on_restart=None, in_conversation=None):
+        self.on_start        = on_start
+        self.on_stop         = on_stop
+        self.on_wake         = on_wake
+        self.on_shutdown     = on_shutdown
+        self.on_restart      = on_restart
+        self._in_conversation = in_conversation  # threading.Event — set while talking
 
         self._lock    = threading.Lock()
         self._mode    = "status"
@@ -140,6 +141,8 @@ class LCDDisplay:
             threading.Thread(target=self.on_stop, daemon=True).start()
 
     def _cb_wake(self, _):
+        if self._in_conversation and self._in_conversation.is_set():
+            return
         if self.on_wake:
             threading.Thread(target=self.on_wake, daemon=True).start()
 
@@ -231,14 +234,19 @@ class LCDDisplay:
     # ── Button polling thread ──────────────────────────────────────────────
 
     def _button_loop(self):
-        last = {KEY1_PIN: 1, KEY2_PIN: 1, KEY3_PIN: 1, JOY_UP: 1, JOY_DOWN: 1}
-        callbacks = {KEY1_PIN: self._cb_start, KEY2_PIN: self._cb_stop, KEY3_PIN: self._cb_wake,
-                     JOY_UP: self._cb_restart, JOY_DOWN: self._cb_shutdown}
+        last       = {KEY1_PIN: 1, KEY2_PIN: 1, KEY3_PIN: 1, JOY_UP: 1, JOY_DOWN: 1}
+        last_fired = {p: 0.0 for p in (KEY1_PIN, KEY2_PIN, KEY3_PIN, JOY_UP, JOY_DOWN)}
+        DEBOUNCE   = 2.0  # seconds — ignore repeated presses within this window
+        callbacks  = {KEY1_PIN: self._cb_start, KEY2_PIN: self._cb_stop, KEY3_PIN: self._cb_wake,
+                      JOY_UP: self._cb_restart, JOY_DOWN: self._cb_shutdown}
         while self._running:
+            now = time.time()
             for pin, cb in callbacks.items():
                 val = GPIO.input(pin)
                 if val == 0 and last[pin] == 1:   # falling edge = press
-                    cb(pin)
+                    if now - last_fired[pin] >= DEBOUNCE:
+                        last_fired[pin] = now
+                        cb(pin)
                 last[pin] = val
             time.sleep(0.05)
 
