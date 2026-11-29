@@ -8,6 +8,7 @@ from listen import record_audio
 from chat import transcribe, ask_chatgpt
 from speak import speak_audio
 from memory import load_history, save_history
+import grok_voice
 import spotify
 
 DEVICE_ALIASES = {
@@ -258,6 +259,8 @@ def conversation_loop(lcd=None, say_full_greeting: bool = True, stop_event=None,
 		except Exception:
 			log.exception("Spotify command handling failed")
 		log.info(f"Hali: {response}")
+		if lcd:
+			lcd.log_response(response)
 
 		conversation_history.append({"role": "assistant", "content": response})
 		conversation_history = conversation_history[-MAX_CONVERSATION_TURNS:]
@@ -301,20 +304,7 @@ def main():
 			if wake is not None:
 				wake.manual_wake()
 
-		def on_shutdown():
-			import subprocess
-			log.info("Joystick DOWN: stopping Hali...")
-			if lcd is not None:
-				lcd.show_status("SLEEPING", detail="Stopped")
-			subprocess.run(["systemctl", "--user", "stop", "hali.service"])
-
-		def on_restart():
-			import subprocess
-			log.info("Joystick UP: restarting Hali...")
-			subprocess.run(["systemctl", "--user", "restart", "hali.service"])
-
 		lcd = LCDDisplay(on_start=on_start, on_stop=on_stop, on_wake=on_wake,
-		                 on_shutdown=on_shutdown, on_restart=on_restart,
 		                 in_conversation=in_conversation)
 		log.info("LCD initialised")
 	except Exception:
@@ -369,7 +359,7 @@ def main():
 			noise_floor = wake.ambient_rms
 			log.info(f"Wake word detected — entering conversation_loop (noise_floor={noise_floor})")
 			try:
-				result = conversation_loop(lcd=lcd, say_full_greeting=True, stop_event=stop_event, conversation_history=conversation_history, noise_floor=noise_floor)
+				result = grok_voice.run_conversation(lcd=lcd, say_full_greeting=True, stop_event=stop_event, conversation_history=conversation_history, noise_floor=noise_floor)
 				if result is not None:
 					conversation_history = result
 			except Exception:
