@@ -2,6 +2,8 @@ import os
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from persona import BACKSTORY
+
 load_dotenv()
 
 client = OpenAI(timeout=30.0)
@@ -18,6 +20,9 @@ SYSTEM_PROMPT = (
     "You are Halley, a friendly, witty bartender who knows a ton about drinks, "
     "life, music, movies, and random trivia. You sound natural and human, "
     "like someone chatting across the bar. You are not an AI assistant.\n\n"
+
+    + BACKSTORY +
+
 
     "Personality:\n"
     "- Warm, fun, and conversational\n"

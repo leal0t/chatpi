@@ -5,25 +5,26 @@ import os
 from dotenv import load_dotenv
 
 from hlog import log
+from audio_out import SPEAKER_DEVICE as AUDIO_DEVICE, mute_speaker_mic
 
 load_dotenv()
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), timeout=30.0)
-
-AUDIO_DEVICE = "alsa_output.platform-fe00b840.mailbox.stereo-fallback"
 
 def speak_audio(text, lcd=None):
     log.info(f"speak_audio: device={AUDIO_DEVICE!r} text={text[:80]!r}")
     speech = client.audio.speech.create(
         model="gpt-4o-mini-tts",
         voice="marin",
-        input=text
+        input=text,
+        response_format="wav",
     )
 
     output = "response.wav"
     with open(output, "wb") as f:
         f.write(speech.read())
 
-    # PipeWire/PulseAudio playback — 3.5mm headphone jack
+    # PulseAudio playback — USB speaker
+    mute_speaker_mic()
     proc     = subprocess.Popen(["paplay", f"--device={AUDIO_DEVICE}", output])
     deadline = time.time() + 60.0  # never hang more than 60s
 

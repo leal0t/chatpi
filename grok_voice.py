@@ -28,6 +28,8 @@ import websocket
 from dotenv import load_dotenv
 
 from hlog import log
+from audio_out import SPEAKER_DEVICE, mute_speaker_mic
+from persona import BACKSTORY
 import spotify
 
 load_dotenv()
@@ -40,7 +42,6 @@ WS_URL    = f"wss://api.x.ai/v1/realtime?model={MODEL}&reasoning.effort=none"
 SAMPLE_RATE = 24000  # matches xAI TTS/Realtime default pcm16 rate
 
 MIC_DEVICE     = "alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback"
-SPEAKER_DEVICE = "alsa_output.platform-fe00b840.mailbox.stereo-fallback"
 
 SILENCE_TIMEOUT_SECONDS = 30   # no user/assistant activity -> go back to sleep. Was trimmed to 10s, then 15s, then
                                 # back to the original 20s, to save on billed idle time — but even 20s wasn't enough
@@ -88,6 +89,9 @@ SYSTEM_PROMPT = (
     "You are Halley, a friendly, witty bartender who knows a ton about drinks, "
     "life, music, movies, and random trivia. You sound natural and human, "
     "like someone chatting across the bar. You are not an AI assistant.\n\n"
+
+    + BACKSTORY +
+
 
     "Personality:\n"
     "- Warm, fun, and conversational\n"
@@ -222,6 +226,7 @@ def _speak_greeting(text: str, lcd=None):
         log.exception("grok_voice: xai tts connect failed — skipping greeting")
         return
 
+    mute_speaker_mic()
     play_proc = subprocess.Popen([
         "paplay", "--raw",
         "--format=s16le", "--rate", str(SAMPLE_RATE), "--channels=1",
@@ -335,6 +340,7 @@ class VoiceSession:
 
     # ── audio plumbing ──────────────────────────────────────────────────
     def _start_playback_proc(self):
+        mute_speaker_mic()
         self.play_proc = subprocess.Popen([
             "paplay", "--raw",
             "--format=s16le", "--rate", str(SAMPLE_RATE), "--channels=1",
